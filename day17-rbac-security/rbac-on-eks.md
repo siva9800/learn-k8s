@@ -48,12 +48,12 @@ Knowing which of these two you got tells you exactly which layer to fix. (Same d
 
 ## The Two Ways IAM Maps to Kubernetes
 
-EKS offers two mechanisms to turn an IAM principal into a Kubernetes identity. **Use Access Entries** on any recent cluster; `aws-auth` is the legacy path.
+EKS offers two mechanisms to turn an IAM principal into a Kubernetes identity. **Use Access Entries.** AWS's own documentation now states it plainly: *"The `aws-auth` ConfigMap is deprecated."* You will still meet it on older clusters, so you need to recognise it, but do not build anything new on it.
 
 ```mermaid
 flowchart LR
-    IAM["IAM user/role"] --> AE["Access Entries (modern)<br/>an AWS API"]
-    IAM --> AA["aws-auth ConfigMap (legacy)<br/>YAML in kube-system"]
+    IAM["IAM user/role"] --> AE["Access Entries (recommended)<br/>an AWS API"]
+    IAM --> AA["aws-auth ConfigMap (deprecated)<br/>YAML in kube-system"]
     AE --> K["K8s identity:<br/>username + groups"]
     AA --> K
     K --> RBAC["Your Roles / RoleBindings<br/>(+ EKS access policies)"]
@@ -78,7 +78,7 @@ aws eks create-access-entry \
   --kubernetes-groups dev-viewers        # <- your RBAC can bind this group
 ```
 
-### Path B - the `aws-auth` ConfigMap (legacy)
+### Path B - the `aws-auth` ConfigMap (deprecated)
 
 Older clusters map identities by editing a ConfigMap. The `groups` you list become Kubernetes groups that your RBAC bindings reference:
 
@@ -92,6 +92,55 @@ data:
 ```
 
 > **Prefer Access Entries.** `aws-auth` is a single shared YAML - one bad edit locks everyone out, and it is not governed by IAM. Access Entries are an auditable AWS API and are IAM-recoverable. See [Day 11 - Granting access](../day11-eks/eks-cluster-creation/05-connecting-to-the-cluster.md#granting-access-to-other-people--roles).
+
+### Which one is my cluster using? The authentication mode
+
+Every EKS cluster has an **authentication mode** that decides which of the two paths the control plane reads:
+
+| Authentication mode | Reads access entries? | Reads `aws-auth`? | When you see it |
+|---|---|---|---|
+| `CONFIG_MAP` | No | Yes | Clusters created before access entries existed (late 2023) and never migrated |
+| `API_AND_CONFIG_MAP` | Yes | Yes | The migration state: both work, each stores its own entries |
+| `API` | Yes | No | The target state |
+
+EKS Auto Mode and hybrid nodes only work when access entries are on (`API` or `API_AND_CONFIG_MAP`), which is one more reason to migrate.
+
+```bash
+# Check the mode
+aws eks describe-cluster --name my-cluster   --query 'cluster.accessConfig.authenticationMode' --output text
+# API_AND_CONFIG_MAP
+```
+
+Moving between modes is **one-way**: once access entries are enabled you cannot turn them off, and once you drop the ConfigMap (mode `API`) you cannot turn it back on. That is why the migration goes in three careful steps:
+
+```mermaid
+flowchart LR
+    A["CONFIG_MAP<br/>(old cluster)"] -->|"1. update-cluster-config<br/>authenticationMode=API_AND_CONFIG_MAP"| B["API_AND_CONFIG_MAP<br/>both paths live"]
+    B -->|"2. recreate every aws-auth mapping<br/>as an access entry, test each person"| B
+    B -->|"3. update-cluster-config<br/>authenticationMode=API"| C["API<br/>access entries only"]
+    classDef old fill:#fee2e2,stroke:#dc2626;
+    classDef mid fill:#fef9c3,stroke:#ca8a04;
+    classDef good fill:#dcfce7,stroke:#16a34a;
+    class A old;
+    class B mid;
+    class C good;
+```
+
+```bash
+# Step 1: turn on access entries alongside aws-auth (one-way)
+aws eks update-cluster-config --name my-cluster   --access-config authenticationMode=API_AND_CONFIG_MAP
+
+# Step 2: for each mapRoles/mapUsers entry you added by hand, create the equivalent access entry,
+#         then have that person run 'kubectl auth whoami' to prove it works
+aws eks create-access-entry --cluster-name my-cluster   --principal-arn arn:aws:iam::111122223333:role/dev-team   --kubernetes-groups dev-viewers
+
+# Step 3: only when every human and pipeline works via access entries
+aws eks update-cluster-config --name my-cluster   --access-config authenticationMode=API
+```
+
+> You do **not** recreate the entries EKS itself added to `aws-auth` for managed node groups and Fargate profiles; AWS documents that those cannot be migrated by hand, and EKS manages access for them. Recreate only the mappings humans added.
+
+> **Who is the first admin?** Under the old ConfigMap model, the IAM principal that created the cluster got invisible `system:masters` rights that appeared in no file. With access entries, the creator gets a normal, visible access entry with `AmazonEKSClusterAdminPolicy` that you can list and remove. If you create clusters with infrastructure-as-code, consider turning off the creator bootstrap (`bootstrapClusterCreatorAdminPermissions=false`) and adding an explicit admin access entry instead, so cluster admin is never tied to whichever CI role happened to run `terraform apply`.
 
 ---
 
@@ -230,7 +279,7 @@ EKS worker nodes also authenticate via IAM: a node's **node IAM role** is mapped
 # 1. Who does AWS think I am? (the IAM side)
 aws sts get-caller-identity
 
-# 2. Who does Kubernetes think I am? (username + groups) - needs kubectl 1.26+
+# 2. Who does Kubernetes think I am? (username + groups) - GA since Kubernetes 1.28
 kubectl auth whoami
 
 # 3. What am I / a role allowed to do? (the RBAC side)
@@ -266,7 +315,7 @@ flowchart TD
 1. **Thinking IAM permissions grant kubectl access.** `eks:*` lets you manage the cluster *resource* in AWS; it does **not** by itself let you `kubectl get pods`. You still need an access entry. (But note `eks:*` can *create* one for itself - see [Day 11](../day11-eks/eks-cluster-creation/05-connecting-to-the-cluster.md#iam-access-is-not-kubernetes-access).)
 2. **Handing out `AmazonEKSClusterAdminPolicy` freely.** It is `cluster-admin`. Scope with `AmazonEKSEditPolicy`/`AmazonEKSViewPolicy` and namespaces instead.
 3. **Assuming IRSA gives cluster access.** IRSA grants **AWS** permissions to a pod, not Kubernetes API permissions. Different plane.
-4. **Editing `aws-auth` by hand on a live cluster.** One typo locks everyone out. Migrate to Access Entries.
+4. **Still editing `aws-auth` on a live cluster.** It is deprecated, and one typo locks everyone out. Switch the cluster to `API_AND_CONFIG_MAP`, move every mapping to Access Entries, then switch to `API`.
 5. **Forgetting the access scope.** Associating a policy with `type=cluster` when you meant one namespace silently grants it everywhere.
 6. **Binding RBAC to the IAM ARN directly.** RBAC subjects are the **username/groups** the access entry produces, not the raw `arn:aws:iam:...` string (unless that is literally the mapped username).
 
@@ -279,6 +328,7 @@ flowchart TD
 3. What is the difference between attaching `AmazonEKSViewPolicy` and binding the built-in `view` ClusterRole to a group?
 4. A pod must read an S3 bucket and list pods in its namespace. Which mechanism grants each?
 5. What does `--access-scope type=namespace,namespaces=dev` do, and which RBAC concept is it analogous to?
+6. Your cluster's authentication mode is `CONFIG_MAP`. Why can you not jump straight to `API`, and what is the safe order?
 
 <details>
 <summary>Answers</summary>
@@ -288,6 +338,7 @@ flowchart TD
 3. `AmazonEKSViewPolicy` is **AWS-managed** - EKS applies the view permissions for you at a chosen scope. Binding the `view` ClusterRole yourself is **your** RBAC object that you maintain; you would first put the identity in a group (via the access entry) and bind that group.
 4. **IRSA / Pod Identity** grants the S3 (AWS API) access; **Kubernetes RBAC** grants the list-pods (K8s API) access.
 5. It limits the associated access policy to the `dev` namespace only - analogous to a **RoleBinding** (namespace-scoped) versus a ClusterRoleBinding.
+6. Switching to `API` makes the control plane stop reading `aws-auth`, so every human mapping there stops working, and the change cannot be undone. Go `CONFIG_MAP` -> `API_AND_CONFIG_MAP`, recreate each human mapping as an access entry and test it, then switch to `API`.
 
 </details>
 
@@ -296,7 +347,7 @@ flowchart TD
 ## Summary
 
 - Generic RBAC ([Day 17](notes.md)) is **identical on EKS**. What EKS adds is the **IAM -> Kubernetes identity bridge** at the Authentication gate.
-- IAM identities become Kubernetes username/groups via **Access Entries** (modern, IAM-governed API) or the legacy **`aws-auth`** ConfigMap.
+- IAM identities become Kubernetes username/groups via **Access Entries** (the recommended, IAM-governed API) or the **deprecated `aws-auth`** ConfigMap. The cluster's **authentication mode** (`CONFIG_MAP` -> `API_AND_CONFIG_MAP` -> `API`) decides which is read, and changes are one-way.
 - **EKS access policies** (`AmazonEKS*Policy`) are AWS-managed permission sets that mirror the built-in `view`/`edit`/`admin`/`cluster-admin` ClusterRoles, applied at a **cluster** or **namespace** scope.
 - You can also assign **Kubernetes groups** and write your **own RBAC** for fine-grained control; the two models combine.
 - **Kubernetes RBAC (inbound to the K8s API) is not IRSA/Pod Identity (outbound to AWS APIs)** - a pod may need both.

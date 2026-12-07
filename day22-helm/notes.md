@@ -129,118 +129,145 @@ Helm is like `apt` for Ubuntu, `brew` for macOS, or `npm` for Node.js - but for 
 brew install helm
 
 # Linux
-curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
 
-# Windows (with Chocolatey)
+# Windows (with Chocolatey or winget)
 choco install kubernetes-helm
+winget install Helm.Helm
 
 # Verify installation
 helm version
-# version.BuildInfo{Version:"v3.14.0", ...}
+HELM_VERSION_OUTPUT
 ```
+
+### Helm 4 vs Helm 3 (which one should you learn?)
+
+Helm 4.0.0 shipped on 12 November 2025, the first major release in six years. As of November 2026 the current line is **Helm 4.3.x**. Helm 3 got bug fixes until 8 July 2026 and gets **security fixes only until 11 November 2026**, after which it is end of life.
+
+The good news for a learner: **everything on this page works the same in both.** Charts use the same `apiVersion: v2` format, and `install`, `upgrade`, `rollback`, `template`, `lint` and values files behave as before. What changed is mostly under the hood:
+
+| Area | Helm 3 | Helm 4 |
+|---|---|---|
+| How objects are applied | Client-side three-way merge | **Server-side apply** available (the API server tracks field ownership, the same mechanism `kubectl apply --server-side` uses) |
+| `--wait` | Polls a fixed list of resource kinds | Uses **kstatus**, so it understands readiness of more kinds, including custom resources |
+| Plugins | Shell scripts / binaries | New plugin system with **WebAssembly** plugins; post-renderers are plugins now |
+| Chart cache, logging | Basic | Content-based local cache, structured (`slog`) logs |
+
+> **Rule:** install Helm 4 on new machines. If your CI still pins Helm 3, move it before November 2026 ends, because it stops getting security patches.
 
 ---
 
 ## Helm Basics - Working with Existing Charts
 
+### Where charts come from in 2026: classic repos and OCI registries
+
+Charts are published in two ways, and you will meet both:
+
+| | Classic HTTP repository | OCI registry |
+|---|---|---|
+| What it is | A web server with an `index.yaml` listing every chart | The same registries that store container images (Docker Hub, GHCR, ECR, Quay) |
+| How you use it | `helm repo add` once, `helm repo update`, then `repo/chart` | No `repo add`: point straight at `oci://registry/path/chart` |
+| Who uses it | Older projects, many community charts | Most new projects (Envoy Gateway, cert-manager, Karpenter, podinfo) |
+
+Throughout this page we use **podinfo**, a small, actively maintained Go web app built for demos (it is what the Flux and Flagger projects test with). It is published both ways, so you can practise each.
+
+> **Why not Bitnami any more?** Older tutorials (including earlier versions of this course) used `bitnami/nginx`. On 28 August 2025 Bitnami cut its free catalogue to a small set of `latest`-only images, moved everything else to an unmaintained `docker.io/bitnamilegacy` archive, and stopped publishing chart updates. Old Bitnami charts still download, but the images they reference no longer exist or get no security fixes. If you inherit a cluster running Bitnami charts, plan a migration (for example, CloudNativePG for PostgreSQL, the project's official chart for Redis/Valkey). See the real failure in the [Helm demo](demo.md#demo-4---using-a-public-chart-podinfo).
+
 ### Adding Repositories
 
 ```bash
-# Add the official Bitnami repo (tons of popular charts)
-helm repo add bitnami https://charts.bitnami.com/bitnami
+# Add a classic repo (podinfo's own chart repo)
+helm repo add podinfo https://stefanprodan.github.io/podinfo
 
-# Add the Prometheus community repo
+# Add the Prometheus community repo (you will use it on Day 21-style monitoring setups)
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 
 # Update repos (like apt update)
 helm repo update
-# ...Successfully got an update from the "bitnami" chart repository
-# ...Successfully got an update from the "prometheus-community" chart repository
+HELM_REPO_UPDATE_OUTPUT
 
 # List repos
 helm repo list
-# NAME                    URL
-# bitnami                 https://charts.bitnami.com/bitnami
-# prometheus-community    https://prometheus-community.github.io/helm-charts
+HELM_REPO_LIST_OUTPUT
 ```
 
 ### Searching for Charts
 
 ```bash
 # Search in your added repos
-helm search repo nginx
-# NAME                    CHART VERSION   APP VERSION   DESCRIPTION
-# bitnami/nginx           15.4.0          1.25.3        NGINX is an open source HTTP web server...
-# bitnami/nginx-ingress   9.9.0           0.28.0        NGINX Ingress Controller...
+helm search repo podinfo
+HELM_SEARCH_OUTPUT
 
-# Search on Artifact Hub (public registry)
-helm search hub prometheus
+# Search on Artifact Hub (the public index of thousands of charts)
+helm search hub cert-manager
 ```
+
+> `helm search` only sees classic repos. For OCI charts, read the project's docs or Artifact Hub, then use `helm show chart oci://...` to inspect one.
 
 ### Installing a Chart
 
 ```bash
-# Basic install
-helm install my-nginx bitnami/nginx
-#            ^^^^^^^^  ^^^^^^^^^^^^^
-#            release   chart
-#            name      name (repo/chart)
+# Basic install from a classic repo
+helm install my-web podinfo/podinfo
+#            ^^^^^^  ^^^^^^^^^^^^^^^
+#            release chart
+#            name    name (repo/chart)
+
+# The same chart straight from an OCI registry (no repo add needed)
+helm install my-web oci://ghcr.io/stefanprodan/charts/podinfo
+
+# Pin the chart version (always do this outside a sandbox)
+helm install my-web podinfo/podinfo --version PODINFO_CHART_VERSION
 
 # Install in a specific namespace
-helm install my-nginx bitnami/nginx -n web --create-namespace
+helm install my-web podinfo/podinfo -n web --create-namespace
 
 # Install with custom values
-helm install my-nginx bitnami/nginx --set replicaCount=3
+helm install my-web podinfo/podinfo --set replicaCount=3
 
 # Install with a values file
-helm install my-nginx bitnami/nginx -f my-values.yaml
+helm install my-web podinfo/podinfo -f my-values.yaml
 
 # See what would be installed (dry run)
-helm install my-nginx bitnami/nginx --dry-run
+helm install my-web podinfo/podinfo --dry-run
 ```
 
 ```bash
 # Check the release
 helm list
-# NAME       NAMESPACE   REVISION   STATUS     CHART          APP VERSION
-# my-nginx   default     1          deployed   nginx-15.4.0   1.25.3
+HELM_LIST_OUTPUT
 ```
 
 ### Upgrading a Release
 
 ```bash
 # Change the number of replicas
-helm upgrade my-nginx bitnami/nginx --set replicaCount=5
+helm upgrade my-web podinfo/podinfo --set replicaCount=3
 
 # Upgrade with a values file
-helm upgrade my-nginx bitnami/nginx -f production-values.yaml
+helm upgrade my-web podinfo/podinfo -f production-values.yaml
 
 # Check revision history
-helm history my-nginx
-# REVISION   STATUS       CHART          DESCRIPTION
-# 1          superseded   nginx-15.4.0   Install complete
-# 2          deployed     nginx-15.4.0   Upgrade complete
+helm history my-web
+HELM_HISTORY2_OUTPUT
 ```
 
 ### Rolling Back
 
 ```bash
 # Rollback to revision 1
-helm rollback my-nginx 1
+helm rollback my-web 1
 # Rollback was a success! Happy Helming!
 
-helm history my-nginx
-# REVISION   STATUS       CHART          DESCRIPTION
-# 1          superseded   nginx-15.4.0   Install complete
-# 2          superseded   nginx-15.4.0   Upgrade complete
-# 3          deployed     nginx-15.4.0   Rollback to 1
+helm history my-web
+HELM_HISTORY3_OUTPUT
 ```
 
 ### Uninstalling a Release
 
 ```bash
-helm uninstall my-nginx
-# release "my-nginx" uninstalled
+helm uninstall my-web
+# release "my-web" uninstalled
 ```
 
 ---
@@ -478,15 +505,15 @@ These are charts you will use in almost every production cluster:
 │ gateway-helm        │ Envoy Gateway (Gateway API, Day 23)    │
 │ cert-manager        │ Automatic TLS certificates (Let's      │
 │                     │ Encrypt)                                │
-│ prometheus          │ Monitoring & alerting                   │
-│ grafana             │ Dashboards & visualization              │
-│ argocd              │ GitOps continuous delivery              │
+│ kube-prometheus-    │ Prometheus + Grafana + Alertmanager     │
+│ stack               │ (monitoring & dashboards)               │
+│ argo-cd             │ GitOps continuous delivery              │
 │ external-dns        │ Automatic DNS record management         │
+│ external-secrets    │ Sync secrets from AWS/Vault (Day 10)    │
 │ sealed-secrets      │ Encrypted secrets in Git                │
 │ metrics-server      │ Resource metrics for HPA                │
-│ loki-stack          │ Log aggregation                         │
-│ redis               │ In-memory cache                         │
-│ postgresql           │ PostgreSQL database                     │
+│ loki                │ Log aggregation                         │
+│ cloudnative-pg      │ PostgreSQL operator (see CRDs page)     │
 └─────────────────────┴────────────────────────────────────────┘
 ```
 
@@ -498,11 +525,12 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm \
   --namespace envoy-gateway-system \
   --create-namespace
 
-# Example: Install cert-manager
-helm install cert-manager jetstack/cert-manager \
+# Example: Install cert-manager (also published as an OCI chart)
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --version CERT_MANAGER_VERSION \
   --namespace cert-manager \
   --create-namespace \
-  --set installCRDs=true
+  --set crds.enabled=true      # older guides say installCRDs=true; that flag is deprecated
 ```
 
 ---
@@ -549,6 +577,8 @@ helm install cert-manager jetstack/cert-manager \
 3. **Editing live resources with `kubectl` instead of Helm.** If you `kubectl edit` something Helm manages, the next `helm upgrade` will overwrite your change. Change `values.yaml` (or `--set`) and upgrade instead.
 4. **Whitespace/templating errors.** Go templates are picky. Use `{{-` to trim leading whitespace and always preview with `helm template` or `helm install --dry-run --debug` before applying for real.
 5. **Hardcoding values into templates.** The whole point is reuse - put anything that differs between environments into `values.yaml` and reference it with `{{ .Values.x }}`, then use per-environment values files.
+6. **Not pinning `--version`.** Without it you get whatever chart is newest today, so the same command installs something different next month. Pin chart versions in scripts, CI and GitOps.
+7. **Trusting a chart without checking who maintains its images.** A chart is only as healthy as the images it pulls. The 2025 Bitnami change broke thousands of installs overnight: the charts still downloaded, but the images were gone or frozen. Before adopting a chart, check that the project is active and its images get security updates.
 
 ## Quick Self-Check
 
@@ -579,10 +609,10 @@ helm install cert-manager jetstack/cert-manager \
 - Templates use Go syntax (`{{ .Values.x }}`, `if`, `range`); always preview with `helm template`, `--dry-run`, and validate with `helm lint`.
 - One chart + multiple values files = one app, many environments.
 
-**Next up ->** First put this into practice in the [Helm Demo - Build, Deploy, Upgrade, Rollback](demo.md). This is the last numbered day of the Kubernetes module, so once the demo is done you have completed the K8s journey - head back to the [Kubernetes Module README](../README.md) to review the full roadmap and pick your next module.
+**Next up ->** First put this into practice in the [Helm Demo - Build, Deploy, Upgrade, Rollback](demo.md). Then continue to [Day 23 - Gateway API](../day23-gateway-api/notes.md), where you install Envoy Gateway with exactly the OCI chart command shown above.
 
 ---
 
 > **Hands-On Demo:** [Helm Demo - Build, Deploy, Upgrade, Rollback](demo.md)
 
-**Previous:** [<-- Day 19 - DaemonSets, Jobs & CronJobs](../day19-daemonsets-jobs-cronjobs/notes.md) | **Next:** [Day 23 - Gateway API -->](../day23-gateway-api/notes.md)
+**Previous:** [<-- Day 21 - Monitoring and Logging](../day21-monitoring-logging/notes.md) | **Next:** [Day 23 - Gateway API -->](../day23-gateway-api/notes.md)

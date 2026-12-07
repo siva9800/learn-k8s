@@ -647,7 +647,7 @@ rm -rf my-webapp
 - One chart + per-environment values files (`values-dev.yaml`, `values-prod.yaml`) = one app, many environments.
 - Prefer `helm upgrade --install` in automation so the same command works whether or not the release exists.
 
-**Next up ->** That is the full Helm lifecycle, and it is also the last numbered day of the Kubernetes module - congratulations on completing the K8s journey. Head back to the [Kubernetes Module README](../README.md) to review the whole roadmap and choose your next module.
+**Next up ->** That is the full Helm lifecycle. Continue to [Day 23 - Gateway API](../day23-gateway-api/notes.md), where you install Envoy Gateway from an OCI chart and replace Ingress.
 
 ---
 

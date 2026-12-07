@@ -18,7 +18,7 @@ flowchart TB
     subgraph I["Involuntary (PDB does NOT help)"]
       X1["Node hardware failure"]
       X2["Kernel panic / OOM"]
-      X3["Someone deletes the pod directly"]
+      X3["Kubelet evicts pods under<br/>node memory/disk pressure"]
     end
     style V fill:#0d2818,stroke:#3fb950,color:#fff
     style I fill:#3a1a1a,stroke:#e06c75,color:#fff
@@ -28,6 +28,8 @@ flowchart TB
 - **Involuntary disruption** = something unplanned (a node dies, an OOM kill). A PDB **cannot** prevent these - only replicas + multi-node/AZ spreading help there.
 
 > A PDB is a **guardrail on planned maintenance**, not a shield against crashes.
+
+> **Also not covered:** deleting a Pod or a Deployment directly (`kubectl delete pod ...`). The Kubernetes docs count that as a *voluntary* disruption, but it does not go through the Eviction API, so a PDB does not stop it either. Only callers that use eviction (drain, cluster upgrades, Cluster Autoscaler, Karpenter) respect the budget.
 
 ---
 
@@ -83,6 +85,37 @@ kubectl get pdb web-pdb
 
 `ALLOWED DISRUPTIONS: 0` means a drain will **block** until more pods are healthy.
 
+Here is what that looks like for real (single-node Minikube, v1.35, 3 replicas, `minAvailable: 2`). The first eviction is allowed; its replacement cannot be scheduled because the only node is cordoned, so the next evictions are refused and retried:
+
+```bash
+kubectl drain minikube --pod-selector=app=web --ignore-daemonsets --timeout=25s
+# node/minikube cordoned
+# evicting pod default/web-deploy-7fc7749b56-2zlpb
+# error when evicting pods/"web-deploy-7fc7749b56-984dx" -n "default" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+# ...
+# error: unable to drain node "minikube" due to error: [... global timeout reached: 25s ...]
+
+kubectl get pdb web-pdb
+# NAME      MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+# web-pdb   2               N/A               0                     40s
+
+kubectl uncordon minikube      # always undo the cordon after the experiment
+```
+
+### Unhealthy pods and stuck drains (`unhealthyPodEvictionPolicy`)
+
+By default (`IfHealthyBudget`), a pod that is Running but **not Ready** (for example crash-looping) can only be evicted if the budget still has room. A broken app can therefore block a node drain forever. Since v1.31 (GA) you can tell Kubernetes that unhealthy pods are always safe to evict:
+
+```yaml
+spec:
+  minAvailable: 2
+  unhealthyPodEvictionPolicy: AlwaysAllow   # not-Ready pods never block a drain
+  selector:
+    matchLabels: { app: web }
+```
+
+`AlwaysAllow` is the recommended setting for most stateless apps.
+
 ---
 
 ## PDB vs Deployment Rolling Update (do not confuse them)
@@ -105,7 +138,8 @@ A rolling update is governed by the Deployment strategy; a node drain is governe
 2. **A PDB on a single-replica app.** `minAvailable: 1` with 1 replica blocks every drain. Single-replica workloads cannot be both always-up and drainable - scale to >=2 first.
 3. **Expecting a PDB to prevent crashes.** It only governs **voluntary** disruptions. A node failure ignores it.
 4. **Selector mismatch.** If the PDB's `selector` does not match the pods' labels, it silently protects nothing.
-5. **Forgetting a PDB entirely on critical services.** Then a routine cluster upgrade can evict all replicas at once. Add a PDB to anything that must stay up during maintenance.
+5. **A crash-looping app blocking upgrades.** With the default policy, not-Ready pods count against the budget, so a broken Deployment can stall every drain. Set `unhealthyPodEvictionPolicy: AlwaysAllow`.
+6. **Forgetting a PDB entirely on critical services.** Then a routine cluster upgrade can evict all replicas at once. Add a PDB to anything that must stay up during maintenance.
 
 ---
 

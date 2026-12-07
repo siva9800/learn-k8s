@@ -20,7 +20,7 @@ By the end of this lesson you will be able to:
 
 ## Real-World Analogy (read this first!)
 
-Imagine a **shared apartment** .
+Imagine a **shared apartment**.
 
 - The **apartment** is the **Pod**.
 - The **roommates** living in it are the **containers**.
@@ -114,7 +114,9 @@ kubectl get pods
 
 ### Method 2: Declarative YAML (Recommended for real work)
 
-Create a file called `pod.yaml`:
+Create a file called `pod.yaml` (it is also in this folder: [pod.yaml](pod.yaml)):
+
+> If you ran Method 1 above, delete that Pod first (`kubectl delete pod mynginx`). Both methods use the name `mynginx`, and applying the YAML over the existing Pod fails with `pod updates may not add or remove containers` because the container names differ.
 
 ```yaml
 apiVersion: v1            # Pods are a "core" object -> version is just v1
@@ -174,10 +176,12 @@ Pending -> ContainerCreating -> Running -> Succeeded/Failed
 |-------|---------|
 | **Pending** | Pod accepted but image not pulled / not scheduled yet |
 | **ContainerCreating** | Image is being pulled and container is starting |
-| **Running** | Container is running and healthy |
+| **Running** | At least one container is running (not necessarily healthy or Ready - check the `READY` column) |
 | **Succeeded** | Container finished its job (for Jobs) |
 | **Failed** | Container exited with an error |
 | **CrashLoopBackOff** | Container crashes repeatedly, K8s waits before retrying |
+
+> **Phase vs STATUS column:** the Pod's official **phase** is only ever `Pending`, `Running`, `Succeeded`, `Failed` or `Unknown`. Words like `ContainerCreating`, `ImagePullBackOff`, `CrashLoopBackOff` and `Error` in the `kubectl get pods` STATUS column are **container reasons** shown for convenience. A crash-looping Pod is still in phase `Running`, and a Pod stuck on `ImagePullBackOff` is in phase `Pending` (`kubectl get pod <name> -o jsonpath='{.status.phase}'`).
 
 ---
 
@@ -299,6 +303,16 @@ spec:
 - `resources.limits` - Maximum resources the container can use.
 - `env` - Environment variables passed to the container.
 - `250m` CPU = 0.25 CPU cores.
+
+> **Resizing a running Pod (in-place resize, GA in v1.35):** CPU and memory used to be fixed for a Pod's whole life; changing them meant a new Pod. Now you can patch the `resize` subresource and the kubelet applies the new values **without restarting the container**:
+>
+> ```bash
+> kubectl patch pod myapp --subresource resize --patch >   '{"spec":{"containers":[{"name":"myapp-container","resources":{"requests":{"cpu":"400m"},"limits":{"cpu":"800m"}}}]}}'
+> kubectl get pod myapp -o jsonpath='{.status.containerStatuses[0].resources}'
+> # {"limits":{"cpu":"800m","memory":"128Mi"},"requests":{"cpu":"400m","memory":"64Mi"}}   <- RESTARTS still 0
+> ```
+>
+> A plain `kubectl patch`/`edit` without `--subresource resize` is still rejected (`pod updates may not change fields other than ...`).
 
 ---
 

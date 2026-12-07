@@ -100,7 +100,7 @@ flowchart TD
     SVC -.->|no match, ignored| P4
 ```
 
-> If the Service `selector` does not EXACTLY match the Pods' `labels`, the Service ends up with **no endpoints** and traffic goes nowhere. This is the #1 beginner bug - check it with `kubectl get endpoints <svc>`.
+> If the Service `selector` does not EXACTLY match the Pods' `labels`, the Service ends up with **no endpoints** and traffic goes nowhere. This is the #1 beginner bug - check it with `kubectl get endpointslices -l kubernetes.io/service-name=<svc>` (the older `kubectl get endpoints <svc>` still works but prints a deprecation warning).
 
 ---
 
@@ -198,7 +198,11 @@ spec:
 ```bash
 # With Minikube:
 minikube service web-nodeport --url
+# http://127.0.0.1:50441
+# ! Because you are using a Docker driver on windows, the terminal needs to be open to run it.
 ```
+
+> On Windows and macOS with the Docker driver, the node IP (`minikube ip`) is not reachable from your laptop, so `http://<node-ip>:30080` times out. `minikube service --url` opens a tunnel to a random local port instead; keep that terminal open while you browse. On Linux the printed URL is the real `http://<node-ip>:30080`.
 
 ### 3. LoadBalancer - Cloud Load Balancer
 
@@ -242,7 +246,7 @@ spec:
       targetPort: 80
 ```
 
-**Note:** Only works in cloud environments (AWS, Azure, GCP). On Minikube, use `minikube tunnel`.
+**Note:** Needs something that hands out external IPs: a cloud provider (AWS, Azure, GCP), or a bare-metal load balancer such as MetalLB. On Minikube, use `minikube tunnel`.
 
 ---
 
@@ -278,7 +282,7 @@ If `targetPort` is not specified, it defaults to the same value as `port`.
 ### Step 1: Make sure you have a Deployment running
 
 ```bash
-kubectl apply -f deployment.yaml
+kubectl apply -f ../day06-deployments/deployment.yaml   # the Day 06 Deployment (3 nginx Pods, app=web)
 kubectl get pods
 ```
 
@@ -301,16 +305,18 @@ spec:
 ```bash
 kubectl apply -f service-clusterip.yaml
 kubectl get services
-# NAME      TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
-# backend   ClusterIP   10.96.45.23   <none>        80/TCP    10s
+# NAME         TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)   AGE
+# backend      ClusterIP   10.107.235.81   <none>        80/TCP    1s
+# kubernetes   ClusterIP   10.96.0.1       <none>        443/TCP   12m   <- built-in Service for the API server
 ```
 
 ### Step 3: Test the Service from inside the cluster
 
 ```bash
 # Create a temporary pod to test
-kubectl run test-pod --image=busybox --rm -it -- wget -qO- http://backend
-# You should see the nginx welcome page HTML!
+kubectl run test-pod --image=busybox:1.36 --rm -it --restart=Never -- wget -qO- http://backend
+# You should see the nginx welcome page HTML, ending with:
+# pod "test-pod" deleted from default namespace
 ```
 
 ### Step 4: Create a NodePort Service
@@ -486,7 +492,7 @@ flowchart LR
 
 ### See it for yourself: the actual kernel rules
 
-Minikube's kube-proxy runs in **iptables mode** (`kubectl logs -n kube-system -l k8s-app=kube-proxy` shows `"Using iptables Proxier"`). Look at the rules it wrote for `payment-service`:
+Minikube's kube-proxy runs in **iptables mode** (`kubectl logs -n kube-system -l k8s-app=kube-proxy --tail=-1` shows `"Using iptables Proxier"`; without `--tail=-1`, a label-selector `logs` only prints the last 10 lines and misses it). Look at the rules it wrote for `payment-service`:
 
 ```bash
 minikube ssh -- "sudo iptables -t nat -S KUBE-SERVICES | grep payment"
@@ -691,7 +697,7 @@ kubectl delete svc backend
 
 ## Common Mistakes
 
-1. **Selector / label mismatch.** `spec.selector` must exactly match the Pods' `metadata.labels`. A typo means zero endpoints and "connection refused." Confirm with `kubectl get endpoints <svc>`.
+1. **Selector / label mismatch.** `spec.selector` must exactly match the Pods' `metadata.labels`. A typo means zero endpoints and "connection refused." Confirm with `kubectl get endpointslices -l kubernetes.io/service-name=<svc>`.
 2. **Confusing `port` and `targetPort`.** `port` is what the Service listens on; `targetPort` is the port **inside the container**. They are often different.
 3. **Expecting ClusterIP to work from your laptop.** ClusterIP is **internal only** - reach it via NodePort, LoadBalancer, or `kubectl port-forward`.
 4. **Picking a `nodePort` outside 30000 - 32767.** Values outside this range are rejected.

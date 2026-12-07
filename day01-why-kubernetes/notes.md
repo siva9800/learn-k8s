@@ -122,7 +122,7 @@ Imagine your app becomes popular. You're running it with Docker. Now:
 
 > "K8s" is just shorthand - there are 8 letters between the **K** and the **s** in "Kubernetes".
 
-Kubernetes was originally designed by Google, based on their internal system called **Borg** (which managed billions of containers). Google open-sourced it in 2014, and it's now maintained by the Cloud Native Computing Foundation (CNCF).
+Kubernetes was originally designed by Google, based on their internal system called **Borg** (which managed billions of containers). Google open-sourced it in 2014, and it's now maintained by the Cloud Native Computing Foundation (CNCF). A new minor version ships roughly every four months (v1.37 is the latest as of late 2026), and each one is supported for about 14 months.
 
 ### What Kubernetes Does For You
 
@@ -162,7 +162,7 @@ Kubernetes was originally designed by Google, based on their internal system cal
 
 ## What Kubernetes is NOT
 
-- **NOT a replacement for Docker** - it uses a container runtime (containerd, CRI-O, etc.) underneath.
+- **NOT a replacement for Docker** - it uses a container runtime (containerd, CRI-O, etc.) underneath. Since v1.24 Kubernetes no longer talks to Docker Engine directly, but images you build with Docker run unchanged (they are standard OCI images).
 - **NOT only for big companies** - even small teams benefit, and you can run it on a laptop.
 - **NOT a programming language** - it's a platform you configure with YAML files.
 - **NOT a place that hosts your code** - it manages containers that run your code.

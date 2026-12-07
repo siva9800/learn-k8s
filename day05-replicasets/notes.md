@@ -143,6 +143,8 @@ ReplicaSet selector: app=web
         +-- Only 2 pods found, want 3 -> creates 1 more!
 ```
 
+> **Watch out for leftovers from Day 04.** The selector matches *any* Pod with `app=web`, not just Pods the ReplicaSet created. If your Day 04 `mynginx` and `myapp` Pods (both labelled `app=web`) are still running, the ReplicaSet **adopts** them and creates only **one** new Pod. We saw exactly this on a test cluster: `kubectl get pod mynginx -o jsonpath='{.metadata.ownerReferences[0].name}'` printed `test-rs`. Delete the Day 04 Pods first (`kubectl delete pod mynginx myapp`) so you see three fresh `test-rs-...` Pods.
+
 ---
 
 ## Hands-On: Let's See Self-Healing
@@ -254,7 +256,7 @@ If you change the image in the ReplicaSet YAML and re-apply, **the existing pods
 
 ## Common Mistakes
 
-1. **Mismatched labels.** If `selector.matchLabels` does not equal `template.metadata.labels`, Kubernetes rejects the manifest (`selector does not match template labels`).
+1. **Mismatched labels.** If `selector.matchLabels` does not equal `template.metadata.labels`, Kubernetes rejects the manifest (``spec.template.metadata.labels: Invalid value: {"app":"webx"}: `selector` does not match template `labels` ``).
 2. **Using `apiVersion: v1`.** ReplicaSets need `apiVersion: apps/v1` (that core `v1` is for Pods).
 3. **Deleting Pods and expecting them gone.** The ReplicaSet just **recreates** them. To remove them, delete or scale the ReplicaSet itself.
 4. **Overlapping selectors.** Two ReplicaSets with the same selector will fight over the same Pods. Keep label sets unique per workload.

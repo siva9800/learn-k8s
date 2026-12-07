@@ -41,7 +41,7 @@ flowchart LR
 | **Upgrade** | `kubectl apply` and hope | `helm upgrade` (versioned) |
 | **Roll back a bad deploy** | Manually revert files and re-apply | `helm rollback <release> <revision>` - one command |
 | **Uninstall cleanly** | Delete each object by hand | `helm uninstall` removes everything |
-| **Reuse someone else's app** | Copy/paste their YAML | `helm install bitnami/...` |
+| **Reuse someone else's app** | Copy/paste their YAML | `helm install oci://...` (for example `oci://ghcr.io/stefanprodan/charts/podinfo`) |
 
 > **The one-line takeaway:** raw YAML is fine for one app in one environment. **Helm turns your app into a versioned, parameterised package** you can install, upgrade, roll back, and reuse - the difference between editing files and running a package manager.
 

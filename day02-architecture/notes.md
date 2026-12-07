@@ -125,6 +125,8 @@ flowchart LR
 | Node Controller | Monitors node health |
 | Job Controller | Manages one-time tasks |
 
+> On a cloud cluster there is often a fifth control plane piece, the **cloud-controller-manager**. It talks to the cloud provider's API: creating load balancers for `type: LoadBalancer` Services, attaching node addresses, and noticing when a cloud VM is deleted.
+
 ---
 
 ## Worker Node Components
@@ -146,11 +148,11 @@ Each worker node has 3 main components.
 
 ### 3. Container Runtime
 
-- **What:** The software that actually runs containers (containerd, CRI-O - or Docker via a shim in older clusters).
+- **What:** The software that actually runs containers (containerd, CRI-O, or Docker Engine through the external `cri-dockerd` adapter). The kubelet talks to it through the **Container Runtime Interface (CRI)**.
 - **Why:** K8s doesn't run containers itself; it asks the container runtime to do it.
 - **Analogy:** The **medical equipment** - the nurse (kubelet) uses it to treat patients (run containers).
 
-> **Note:** Kubernetes removed the built-in Docker shim ("dockershim") in **v1.24**. Most clusters now use **containerd** or **CRI-O** directly. Your Docker-built images still run fine - image format is unchanged.
+> **Note:** Kubernetes removed the built-in Docker shim ("dockershim") in **v1.24**. Most clusters now use **containerd** or **CRI-O** directly (EKS, GKE and AKS all use containerd, and Minikube defaults to containerd from v1.39). Your Docker-built images still run fine - image format is unchanged.
 
 ---
 
@@ -171,7 +173,7 @@ sequenceDiagram
     A->>E: 2. validate + store desired state
     S->>A: 3. notices unscheduled pod
     S->>A: 4. picks best node, reports back
-    A->>K: 5. tells kubelet on that node
+    K->>A: 5. kubelet (watching) sees pod bound to its node
     K->>R: 6. pull image + start container
     R-->>K: container running
     K->>A: 7. report status
@@ -183,7 +185,7 @@ sequenceDiagram
 2. The API server validates it and stores the desired state in **etcd**.
 3. The **scheduler** notices a new pod with no node assigned.
 4. The scheduler picks the best worker node and tells the API server.
-5. The API server tells the **kubelet** on that node.
+5. The **kubelet** on that node, which is always watching the API server, sees a pod bound to it. (Components never call each other directly; they all watch the API server.)
 6. The kubelet asks the **container runtime** to pull the image and start the container.
 7. The container is running; the kubelet reports status back to the API server.
 8. The API server updates **etcd** with the pod's current status.
@@ -217,7 +219,7 @@ kubectl get pods -n kube-system
 ```
 
 - `kubectl get nodes` - shows every machine in the cluster and its status.
-- `kubectl get pods -n kube-system` - the `-n kube-system` flag looks in the system namespace, where the API server, etcd, scheduler, and controller manager actually run.
+- `kubectl get pods -n kube-system` - the `-n kube-system` flag looks in the system namespace, where the API server, etcd, scheduler, and controller manager actually run. (That is true on Minikube and kubeadm clusters. On managed clusters such as EKS, GKE and AKS the provider runs the control plane for you, so you only see node-level pods like kube-proxy and CoreDNS there.)
 
 > **Pen-and-paper homework:** Draw the architecture from memory, then answer:
 > - What happens if etcd goes down?

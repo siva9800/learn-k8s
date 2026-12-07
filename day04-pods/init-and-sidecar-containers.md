@@ -61,7 +61,7 @@ spec:
 - They **share volumes** with the app containers, so init output is available to the app.
 - If an init container **fails**, the kubelet **retries** it (per the pod's `restartPolicy`); the pod shows `Init:Error` or `Init:CrashLoopBackOff` and the app never starts.
 - A pod mid-init shows status like `Init:1/2` (on init container 2 of 2).
-- **Resource note:** the pod's effective request/limit is the **larger** of (the sum across app containers) and (the largest single init container) - because init containers run one at a time and before the app.
+- **Resource note:** the pod's effective request/limit is the **larger** of (the sum across app containers) and (the largest single init container) - because init containers run one at a time and before the app. Native sidecars (below) keep running, so their requests are **added** to the app containers' sum.
 
 ```bash
 kubectl get pod web
@@ -86,7 +86,7 @@ Historically a sidecar was "just another entry in `containers:`" - which caused 
 1. **Startup ordering was not guaranteed** - the app might start before its proxy was ready.
 2. **In Jobs, a never-exiting sidecar blocked completion** - the Job waits for all containers to finish, but the log shipper never exits, so the Job hangs forever.
 
-**Native sidecar containers** (stable from Kubernetes 1.29) fix this. A native sidecar is written as an **init container with `restartPolicy: Always`**. It starts during the init sequence but **keeps running** alongside the app, and is **shut down after** the app containers on termination.
+**Native sidecar containers** fix this (alpha in v1.28, on by default since v1.29, **stable (GA) in v1.33**). A native sidecar is written as an **init container with `restartPolicy: Always`**. It starts during the init sequence but **keeps running** alongside the app, and is **shut down after** the app containers on termination.
 
 ```yaml
 apiVersion: apps/v1
@@ -100,7 +100,7 @@ spec:
     spec:
       initContainers:
       - name: log-shipper                 # a NATIVE SIDECAR
-        image: fluent-bit:3.0
+        image: fluent/fluent-bit:5.1
         restartPolicy: Always             # <-- this makes it a sidecar (starts, then STAYS)
         volumeMounts:
         - { name: logs, mountPath: /var/log/app }
@@ -115,9 +115,11 @@ spec:
 ```
 
 **Why native sidecars are better:**
-- They **start before** the app (ordering solved) and are **guaranteed running** when the app starts.
+- They **start before** the app (ordering solved) and are **guaranteed running** when the app starts (if the sidecar has a `startupProbe`, the app waits until it passes).
 - They **do not block Job completion** - the pod finishes when the app containers exit.
 - They are **terminated last**, so the app can flush logs/close connections while the sidecar is still up.
+
+> **Tested on v1.35:** a Job whose main container ran for 5 seconds, with a native sidecar running `while true; do sleep 5; done`, reached `Complete 1/1`. Note it took about 30 seconds longer than the main container: a shell as PID 1 ignores SIGTERM, so the kubelet waited the full `terminationGracePeriodSeconds` (default 30s) before killing the sidecar. Make sure your sidecar exits promptly on SIGTERM.
 
 ---
 

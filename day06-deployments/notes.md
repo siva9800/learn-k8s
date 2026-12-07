@@ -118,23 +118,25 @@ kubectl create deployment web-deploy --image=nginx:1.25 --replicas=3
 ```bash
 # See the deployment (READY / UP-TO-DATE / AVAILABLE)
 kubectl get deployments
-# NAME          READY   UP-TO-DATE   AVAILABLE   AGE
-# web-deploy    3/3     3            3           30s
+# NAME         READY   UP-TO-DATE   AVAILABLE   AGE
+# web-deploy   3/3     3            3           17s
 
 # See the ReplicaSet it created
 kubectl get rs
-# NAME                    DESIRED   CURRENT   READY   AGE
-# web-deploy-7f8b9c6d5f   3         3         3       30s
+# NAME                   DESIRED   CURRENT   READY   AGE
+# web-deploy-c77955c54   3         3         3       18s
 
 # See the pods it created
 kubectl get pods
-# NAME                          READY   STATUS    RESTARTS   AGE
-# web-deploy-7f8b9c6d5f-abc12   1/1     Running   0          30s
+# NAME                         READY   STATUS    RESTARTS   AGE
+# web-deploy-c77955c54-dvf8z   1/1     Running   0          19s
+# web-deploy-c77955c54-lk9tc   1/1     Running   0          19s
+# web-deploy-c77955c54-n6mw4   1/1     Running   0          19s
 ```
 
 **Notice the naming pattern:**
 ```
-web-deploy  -  7f8b9c6d5f  -  abc12
+web-deploy  -  c77955c54  -  dvf8z
 Deployment     ReplicaSet     Pod
    name          hash         random
 ```
@@ -241,11 +243,35 @@ sequenceDiagram
     Note over RS1:  Back to healthy v1.25
 ```
 
-K8s keeps old ReplicaSets (scaled to 0 pods) so it can roll back instantly!
+K8s keeps old ReplicaSets (scaled to 0 pods) so it can roll back instantly! By default it keeps the last **10** (`spec.revisionHistoryLimit`).
+
+### What a bad rollout really looks like
+
+If the new version never becomes Ready (here a typo in the image tag), the rollout does **not** take everything down. It stalls, and the old Pods keep serving. Real output from a v1.35 cluster with the `maxUnavailable: 1` / `maxSurge: 1` strategy below:
+
+```bash
+kubectl set image deployment/web-deploy nginx=nginx:9.99-broken
+kubectl get rs
+# NAME                    DESIRED   CURRENT   READY   AGE
+# web-deploy-55f655495c   2         2         0       30s     <- new version, never Ready
+# web-deploy-7fc7749b56   2         2         2       2m35s   <- old version, still serving
+kubectl get pods
+# NAME                          READY   STATUS         RESTARTS   AGE
+# web-deploy-55f655495c-7wfqg   0/1     ErrImagePull   0          31s
+# web-deploy-55f655495c-d8tbp   0/1     ErrImagePull   0          28s
+# web-deploy-7fc7749b56-984dx   1/1     Running        0          2m36s
+# web-deploy-7fc7749b56-ggztx   1/1     Running        0          2m35s
+
+kubectl rollout undo deployment/web-deploy
+# deployment.apps/web-deploy rolled back
+```
+
+After `progressDeadlineSeconds` (default **600**) the Deployment is marked as failed (`ProgressDeadlineExceeded` in `kubectl describe`), but Kubernetes does **not** roll back on its own. You (or your CD tool) decide.
 
 > Make history readable: annotate the change cause with
 > `kubectl annotate deployment web-deploy kubernetes.io/change-cause="upgrade to nginx 1.27"`.
-> (The old `--record` flag is deprecated.)
+> (The old `--record` flag is deprecated: kubectl still accepts it but prints `Flag --record has been deprecated`.)
+> The annotation sticks to the Deployment, so it is copied into **every later revision** until you change it. In our test the broken `nginx:9.99-broken` revision also showed `upgrade to nginx 1.27`. Update it after every change.
 
 ---
 
@@ -285,6 +311,8 @@ spec:
 |---------|---------|
 | `maxUnavailable: 1` | At most 1 pod can be down during the update |
 | `maxSurge: 1` | At most 1 extra pod can be created during the update |
+
+If you leave `strategy` out, the defaults are `maxUnavailable: 25%` and `maxSurge: 25%` (percentages of `replicas`).
 
 ---
 
@@ -340,6 +368,7 @@ kubectl delete deployment web-deploy
 3. **Expecting rollback to restore data.** `rollout undo` reverts the **Pod template/image**, not your database or persisted data.
 4. **Confusing the commands.** `rollout status` (is it done?) vs `rollout history` (list versions) vs `rollout undo` (revert). Don't mix them up.
 5. **Editing the ReplicaSet directly.** Always change the **Deployment** - it owns and overwrites its ReplicaSets. Manual ReplicaSet edits get reverted.
+6. **Expecting zero downtime without a readiness probe.** Without one, a Pod counts as "Ready" as soon as its container starts, even if the app needs 20 more seconds to boot. The rollout then removes old Pods too early. Add a `readinessProbe` ([Health Probes in Practice](../day21-monitoring-logging/probes.md)) to anything that serves traffic.
 
 ---
 
